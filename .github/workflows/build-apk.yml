@@ -35,7 +35,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Set up .NET 10
+      - name: Set up .NET
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
@@ -72,17 +72,20 @@ jobs:
         run: |
           set -e
 
-          test -f android/ondevice/build.sh
-          test -f peanuts/scripts/ondevice-stage.sh
-          test -f android/app/build.gradle
+          test -f "gradlew"
+          test -f "peanuts/scripts/ondevice-stage.sh"
 
-          zsh --version
-          dotnet --version
+          chmod +x ./gradlew
+
+          java -version
           python --version
+          dotnet --version
+          ./gradlew --version
 
           test -d "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt"
 
       - name: Build official on-device stage
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -115,25 +118,27 @@ jobs:
           echo "All required stage files verified."
 
       - name: Build Peanuts Native APK
+        shell: bash
         run: |
           set -euo pipefail
 
-          cd android
-
-          ./gradlew \
-            assembleDebug \
+          ./gradlew apk \
             --no-daemon \
             -PnxApp=peanuts \
+            -PnxLabel="Peanuts Native" \
             -PnxPackStage="$WORK_DIR/stage"
 
       - name: Verify APK
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          APK="out/nxnative-android-peanuts.apk"
 
           if [ ! -s "$APK" ]; then
-            echo "ERROR: APK not found"
+            echo "ERROR: APK not found: $APK"
+            echo "Searching for generated APK files..."
+            find . -type f -name "*.apk" -print
             exit 1
           fi
 
@@ -143,6 +148,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: peanuts-native-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: out/nxnative-android-peanuts.apk
           if-no-files-found: error
           retention-days: 7
