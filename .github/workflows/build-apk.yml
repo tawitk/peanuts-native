@@ -10,7 +10,7 @@ permissions:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
 
     env:
       ANDROID_NDK_VERSION: 28.2.13676358
@@ -57,10 +57,16 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools
+          packages: |
+            platform-tools
+            platforms;android-36
+            build-tools;36.0.0
 
       - name: Install Android NDK and CMake
+        shell: bash
         run: |
+          set -euo pipefail
+
           sdkmanager \
             "ndk;${ANDROID_NDK_VERSION}" \
             "cmake;3.22.1"
@@ -69,22 +75,50 @@ jobs:
             >> "$GITHUB_ENV"
 
       - name: Verify build environment
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          test -f "gradlew"
-          test -f "peanuts/scripts/ondevice-stage.sh"
+          echo "=== Repository ==="
+          pwd
+          ls -la
 
-          chmod +x ./gradlew
+          echo "=== Gradle Wrapper ==="
+          test -f android/app/gradlew
+          test -f android/app/gradle/wrapper/gradle-wrapper.jar
+          test -f android/app/gradle/wrapper/gradle-wrapper.properties
 
+          echo "=== Stage Builder ==="
+          test -f peanuts/scripts/ondevice-stage.sh
+          test -f android/ondevice/build.sh
+
+          echo "=== Android SDK ==="
+          test -d "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt"
+
+          echo "=== Tool Versions ==="
           java -version
           python --version
           dotnet --version
+          zsh --version
+
+          echo "=== Gradle Version ==="
+          chmod +x android/app/gradlew
+          cd android/app
           ./gradlew --version
 
-          test -d "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt"
+      - name: Configure Android SDK path
+        shell: bash
+        run: |
+          set -euo pipefail
 
-      - name: Build official on-device stage
+          mkdir -p android/app
+
+          echo "sdk.dir=$ANDROID_SDK_ROOT" \
+            > android/app/local.properties
+
+          cat android/app/local.properties
+
+      - name: Build on-device stage
         shell: bash
         run: |
           set -euo pipefail
@@ -93,7 +127,10 @@ jobs:
 
           zsh peanuts/scripts/ondevice-stage.sh "$WORK_DIR"
 
-          STAGE="$WORK_DIR/stage"
+          echo "=== Stage output ==="
+          find "$WORK_DIR/stage" -maxdepth 4 -type f | sort
+
+          echo "=== Verify stage ==="
 
           REQUIRED_FILES=(
             "lib/libpython3.14.so"
@@ -109,45 +146,49 @@ jobs:
           )
 
           for file in "${REQUIRED_FILES[@]}"; do
-            if [ ! -f "$STAGE/$file" ]; then
+            if [ ! -f "$WORK_DIR/stage/$file" ]; then
               echo "ERROR: Missing stage file: $file"
               exit 1
             fi
           done
 
-          echo "All required stage files verified."
+          echo "Stage verification successful."
 
       - name: Build Peanuts Native APK
         shell: bash
         run: |
           set -euo pipefail
 
-          ./gradlew apk \
+          cd android/app
+
+          ./gradlew \
             --no-daemon \
             -PnxApp=peanuts \
             -PnxLabel="Peanuts Native" \
-            -PnxPackStage="$WORK_DIR/stage"
+            -PnxPackStage="$WORK_DIR/stage" \
+            apk
 
       - name: Verify APK
         shell: bash
         run: |
           set -euo pipefail
 
-          APK="out/nxnative-android-peanuts.apk"
+          APK="android/app/out/nxnative-android-peanuts.apk"
 
           if [ ! -s "$APK" ]; then
             echo "ERROR: APK not found: $APK"
-            echo "Searching for generated APK files..."
-            find . -type f -name "*.apk" -print
+            echo "Searching for APK files..."
+            find android/app -type f -name "*.apk" -print
             exit 1
           fi
 
+          echo "=== APK generated successfully ==="
           ls -lh "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: peanuts-native-debug-apk
-          path: out/nxnative-android-peanuts.apk
+          name: peanuts-native-apk
+          path: android/app/out/nxnative-android-peanuts.apk
           if-no-files-found: error
           retention-days: 7
