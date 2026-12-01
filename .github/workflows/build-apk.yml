@@ -18,16 +18,12 @@ jobs:
 
       - name: Build Debug APK
         run: |
-          GRADLEW=$(find . -maxdepth 3 -name gradlew | head -n 1)
-          if [ -z "$GRADLEW" ]; then
-            echo "ไม่พบไฟล์ gradlew ในโปรเจกต์นี้"
-            exit 1
-          fi
-          chmod +x "$GRADLEW"
-          "$(dirname "$GRADLEW")/gradlew" -p "$(dirname "$GRADLEW")" assembleDebug
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug -PnxPackEngine=fake
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: app-debug-apk
-          path: "**/build/outputs/apk/debug/*.apk"
+          path: "android/app/build/outputs/apk/debug/*.apk"
