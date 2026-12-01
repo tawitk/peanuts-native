@@ -10,6 +10,13 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Set up Python & fontTools
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install fontTools
+        run: python -m pip install fonttools
+
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
