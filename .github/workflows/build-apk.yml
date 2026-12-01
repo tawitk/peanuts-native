@@ -1,0 +1,33 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build Debug APK
+        run: |
+          GRADLEW=$(find . -maxdepth 3 -name gradlew | head -n 1)
+          if [ -z "$GRADLEW" ]; then
+            echo "ไม่พบไฟล์ gradlew ในโปรเจกต์นี้"
+            exit 1
+          fi
+          chmod +x "$GRADLEW"
+          "$(dirname "$GRADLEW")/gradlew" -p "$(dirname "$GRADLEW")" assembleDebug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: "**/build/outputs/apk/debug/*.apk"
