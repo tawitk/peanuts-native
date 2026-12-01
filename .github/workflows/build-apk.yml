@@ -1,103 +1,147 @@
-name: Build Android APK
+
+name: Build Peanuts Native APK
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    env:
+      ANDROID_NDK_VERSION: 28.2.13676358
+      WORK_DIR: /tmp/peanuts-build
+
     steps:
-      - name: Checkout code
+      - name: Checkout source
         uses: actions/checkout@v4
-
-      - name: Set up Python & fontTools
-        uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          repository: tawitk/peanuts-native
+          ref: main
+          fetch-depth: 1
 
-      - name: Install fontTools
-        run: python -m pip install fonttools
-
-      - name: Set up JDK
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Ensure ic_close drawable exists
-        run: |
-          RES_DRAWABLE="android/app/src/main/res/drawable"
-          mkdir -p "$RES_DRAWABLE"
-          if [ ! -f "$RES_DRAWABLE/ic_close.xml" ]; then
-            cat << 'EOF' > "$RES_DRAWABLE/ic_close.xml"
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="24dp"
-              android:height="24dp"
-              android:viewportWidth="24"
-              android:viewportHeight="24">
-              <path
-                  android:fillColor="#FFFFFFFF"
-                  android:pathData="M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z"/>
-          </vector>
-          EOF
-            echo "สร้าง ic_close.xml เรียบร้อยแล้ว"
-          fi
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
-      - name: Build on-device packer and Debug APK
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            zsh \
+            ninja-build \
+            cmake \
+            curl \
+            zip \
+            unzip \
+            build-essential
+
+          python -m pip install fonttools
+
+      - name: Set up Android SDK and NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager \
+            "ndk;${ANDROID_NDK_VERSION}" \
+            "cmake;3.22.1"
+
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/$ANDROID_NDK_VERSION" \
+            >> "$GITHUB_ENV"
+
+      - name: Verify build environment
         run: |
           set -e
-          set -o pipefail
 
-          REPO_ROOT="$(pwd)"
-          WORK_DIR="/tmp/packer"
-          STAGE_DIR="$WORK_DIR/stage"
+          test -f android/ondevice/build.sh
+          test -f peanuts/scripts/ondevice-stage.sh
+          test -f android/app/build.gradle
+
+          zsh --version
+          dotnet --version
+          python --version
+
+          test -d "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt"
+
+      - name: Build official on-device stage
+        run: |
+          set -euo pipefail
+
           mkdir -p "$WORK_DIR"
 
-          if ! command -v zsh >/dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y zsh
+          zsh peanuts/scripts/ondevice-stage.sh "$WORK_DIR"
+
+          STAGE="$WORK_DIR/stage"
+
+          REQUIRED_FILES=(
+            "lib/libpython3.14.so"
+            "lib/libnxpack.so"
+            "lib/libzbicdec.so"
+            "lib/libcra.so"
+            "lib/libdmsh_xlate.so"
+            "lib/libSPIRV-Tools-shared.so"
+            "python/lib/python3.14/os.py"
+            "python/lib/python3.14/site-packages/lz4/frame/_frame.cpython-314-aarch64-linux-android.so"
+            "python/lib/python3.14/lib-dynload/_nxyaz0.cpython-314-aarch64-linux-android.so"
+            "python/bin/nxpack_worker"
+          )
+
+          for file in "${REQUIRED_FILES[@]}"; do
+            if [ ! -f "$STAGE/$file" ]; then
+              echo "ERROR: Missing stage file: $file"
+              exit 1
+            fi
+          done
+
+          echo "All required stage files verified."
+
+      - name: Build Peanuts Native APK
+        run: |
+          set -euo pipefail
+
+          cd android
+
+          ./gradlew \
+            assembleDebug \
+            --no-daemon \
+            -PnxApp=peanuts \
+            -PnxPackStage="$WORK_DIR/stage"
+
+      - name: Verify APK
+        run: |
+          set -e
+
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK not found"
+            exit 1
           fi
 
-          if [ -f "android/ondevice/build.sh" ]; then
-            sed -i '1s|^#!/bin/zsh|#!/usr/bin/env zsh|' android/ondevice/build.sh
-            chmod +x android/ondevice/build.sh
-            ./android/ondevice/build.sh "$WORK_DIR"
-          fi
+          ls -lh "$APK"
 
-          PEANUTS_STAGE_SH=$(find "$REPO_ROOT" -maxdepth 4 -path "*/ondevice-stage.sh" | head -n 1)
-          echo "PEANUTS_STAGE_SH=$PEANUTS_STAGE_SH"
-          if [ -n "$PEANUTS_STAGE_SH" ]; then
-            sed -i '1s|^#!/bin/zsh|#!/usr/bin/env zsh|' "$PEANUTS_STAGE_SH"
-            chmod +x "$PEANUTS_STAGE_SH"
-            "$PEANUTS_STAGE_SH" "$WORK_DIR" || "$PEANUTS_STAGE_SH" "$WORK_DIR" zbic
-          fi
-
-          TARGET_SO="$STAGE_DIR/python/lib/python3.14/lib-dynload/_nxyaz0.cpython-314-aarch64-linux-android.so"
-          if [ ! -f "$TARGET_SO" ]; then
-            NXYAZ0_SRC=$(find "$REPO_ROOT" -maxdepth 6 -name "nxyaz0.c" | head -n 1)
-            NDK_DIR="${ANDROID_NDK_HOME:-$(find /usr/local/lib/android/sdk/ndk -mindepth 1 -maxdepth 1 2>/dev/null | sort -V | tail -n 1)}"
-            CLANG_BIN=$(find "$NDK_DIR/toolchains/llvm/prebuilt" -path "*/bin/aarch64-linux-android33-clang" | head -n 1)
-            PY_INC="$WORK_DIR/py/prefix/include/python3.14"
-            PY_LIB="$WORK_DIR/py/prefix/lib"
-            mkdir -p "$(dirname "$TARGET_SO")"
-            "$CLANG_BIN" -shared -fPIC -O2 \
-              -I"$PY_INC" \
-              "$NXYAZ0_SRC" \
-              -L"$PY_LIB" -lpython3.14 \
-              -Wl,-z,max-page-size=16384 \
-              -o "$TARGET_SO"
-          fi
-
-          ls -la "$TARGET_SO"
-
-          GRADLEW=$(find "$REPO_ROOT" -maxdepth 4 -name gradlew | head -n 1)
-          ANDROID_DIR=$(dirname "$GRADLEW")
-          cd "$ANDROID_DIR"
-          chmod +x gradlew
-
-          ./gradlew assembleDebug --refresh-dependencies -PnxPackStage="$STAGE_DIR"
-
-      - name: Upload APK artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug-apk
-          path: "**/build/outputs/apk/debug/*.apk"
+          name: peanuts-native-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
