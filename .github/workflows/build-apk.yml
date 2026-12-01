@@ -23,16 +23,29 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Ensure ic_close drawable exists
+        run: |
+          RES_DRAWABLE="android/app/src/main/res/drawable"
+          mkdir -p "$RES_DRAWABLE"
+          if [ ! -f "$RES_DRAWABLE/ic_close.xml" ]; then
+            cat << 'EOF' > "$RES_DRAWABLE/ic_close.xml"
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFFFF"
+                  android:pathData="M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z"/>
+          </vector>
+          EOF
+            echo "สร้าง ic_close.xml เรียบร้อยแล้ว"
+          fi
+
       - name: Build Debug APK
         run: |
           GRADLEW=$(find . -maxdepth 4 -name gradlew | head -n 1)
-          if [ -z "$GRADLEW" ]; then
-            echo "ไม่พบไฟล์ gradlew ในโปรเจกต์"
-            ls -la
-            exit 1
-          fi
           ANDROID_DIR=$(dirname "$GRADLEW")
-          echo "พบ gradlew ที่: $ANDROID_DIR"
           cd "$ANDROID_DIR"
           chmod +x gradlew
           ./gradlew assembleDebug -PnxPackEngine=fake
