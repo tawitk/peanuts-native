@@ -49,18 +49,38 @@ jobs:
           set -o pipefail
 
           REPO_ROOT="$(pwd)"
+          echo "REPO_ROOT=$REPO_ROOT"
 
-          if [ -f "android/ondevice/build.sh" ]; then
-            sudo apt-get update && sudo apt-get install -y zsh
-            sed -i '1s|^#!/bin/zsh|#!/usr/bin/env zsh|' android/ondevice/build.sh
-            chmod +x android/ondevice/build.sh
-            ./android/ondevice/build.sh /tmp/packer
+          BUILD_SH=$(find "$REPO_ROOT" -maxdepth 4 -path "*/ondevice/build.sh" | head -n 1)
+          echo "BUILD_SH=$BUILD_SH"
+
+          if [ -z "$BUILD_SH" ]; then
+            echo "ไม่พบไฟล์ ondevice/build.sh ใน repo"
+            find "$REPO_ROOT" -maxdepth 4
+            exit 1
           fi
 
-          STAGE_DIR="/tmp/packer/stage"
-          echo "Checking STAGE_DIR=$STAGE_DIR"
-          ls -la "$STAGE_DIR" || true
-          find "$STAGE_DIR" -maxdepth 5 2>/dev/null || true
+          if ! command -v zsh >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y zsh
+          fi
+
+          sed -i '1s|^#!/bin/zsh|#!/usr/bin/env zsh|' "$BUILD_SH"
+          chmod +x "$BUILD_SH"
+
+          WORK_DIR="/tmp/packer"
+          mkdir -p "$WORK_DIR"
+          "$BUILD_SH" "$WORK_DIR"
+
+          STAGE_DIR="$WORK_DIR/stage"
+          echo "STAGE_DIR=$STAGE_DIR"
+          ls -la "$STAGE_DIR"
+
+          TARGET_SO="$STAGE_DIR/python/lib/python3.14/lib-dynload/_nxyaz0.cpython-314-aarch64-linux-android.so"
+          if [ ! -f "$TARGET_SO" ]; then
+            echo "ยังไม่มีไฟล์เป้าหมาย: $TARGET_SO"
+            find "$STAGE_DIR" -maxdepth 6 2>/dev/null || true
+            exit 1
+          fi
 
           GRADLEW=$(find "$REPO_ROOT" -maxdepth 4 -name gradlew | head -n 1)
           ANDROID_DIR=$(dirname "$GRADLEW")
