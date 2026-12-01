@@ -45,6 +45,9 @@ jobs:
 
       - name: Build on-device packer and Debug APK
         run: |
+          set -e
+          set -o pipefail
+
           REPO_ROOT="$(pwd)"
 
           if [ -f "android/ondevice/build.sh" ]; then
@@ -54,24 +57,17 @@ jobs:
             ./android/ondevice/build.sh /tmp/packer
           fi
 
-          STAGE_DIR=""
-          if [ -d "/tmp/packer/stage" ]; then
-            STAGE_DIR="/tmp/packer/stage"
-          else
-            STAGE_DIR=$(find "$REPO_ROOT" /tmp/packer -maxdepth 5 -type d -name "stage" 2>/dev/null | head -n 1)
-          fi
-          echo "STAGE_DIR=$STAGE_DIR"
+          STAGE_DIR="/tmp/packer/stage"
+          echo "Checking STAGE_DIR=$STAGE_DIR"
+          ls -la "$STAGE_DIR" || true
+          find "$STAGE_DIR" -maxdepth 5 2>/dev/null || true
 
           GRADLEW=$(find "$REPO_ROOT" -maxdepth 4 -name gradlew | head -n 1)
           ANDROID_DIR=$(dirname "$GRADLEW")
           cd "$ANDROID_DIR"
           chmod +x gradlew
 
-          if [ -n "$STAGE_DIR" ]; then
-            ./gradlew assembleDebug -PnxPackStage="$STAGE_DIR"
-          else
-            ./gradlew assembleDebug
-          fi
+          ./gradlew assembleDebug -PnxPackStage="$STAGE_DIR"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
