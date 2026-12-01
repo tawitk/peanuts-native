@@ -54,12 +54,13 @@ jobs:
 
           python -m pip install fonttools
 
-      - name: Set up Android SDK and NDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
-      - name: Install Android NDK
+      - name: Install Android NDK and CMake
         run: |
-          yes | sdkmanager --licenses
           sdkmanager \
             "ndk;${ANDROID_NDK_VERSION}" \
             "cmake;3.22.1"
