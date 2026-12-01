@@ -49,38 +49,45 @@ jobs:
           set -o pipefail
 
           REPO_ROOT="$(pwd)"
-          echo "REPO_ROOT=$REPO_ROOT"
-
-          BUILD_SH=$(find "$REPO_ROOT" -maxdepth 4 -path "*/ondevice/build.sh" | head -n 1)
-          echo "BUILD_SH=$BUILD_SH"
-
-          if [ -z "$BUILD_SH" ]; then
-            echo "ไม่พบไฟล์ ondevice/build.sh ใน repo"
-            find "$REPO_ROOT" -maxdepth 4
-            exit 1
-          fi
+          WORK_DIR="/tmp/packer"
+          STAGE_DIR="$WORK_DIR/stage"
+          mkdir -p "$WORK_DIR"
 
           if ! command -v zsh >/dev/null 2>&1; then
             sudo apt-get update && sudo apt-get install -y zsh
           fi
 
-          sed -i '1s|^#!/bin/zsh|#!/usr/bin/env zsh|' "$BUILD_SH"
-          chmod +x "$BUILD_SH"
+          if [ -f "android/ondevice/build.sh" ]; then
+            sed -i '1s|^#!/bin/zsh|#!/usr/bin/env zsh|' android/ondevice/build.sh
+            chmod +x android/ondevice/build.sh
+            ./android/ondevice/build.sh "$WORK_DIR"
+          fi
 
-          WORK_DIR="/tmp/packer"
-          mkdir -p "$WORK_DIR"
-          "$BUILD_SH" "$WORK_DIR"
-
-          STAGE_DIR="$WORK_DIR/stage"
-          echo "STAGE_DIR=$STAGE_DIR"
-          ls -la "$STAGE_DIR"
+          PEANUTS_STAGE_SH=$(find "$REPO_ROOT" -maxdepth 4 -path "*/ondevice-stage.sh" | head -n 1)
+          echo "PEANUTS_STAGE_SH=$PEANUTS_STAGE_SH"
+          if [ -n "$PEANUTS_STAGE_SH" ]; then
+            sed -i '1s|^#!/bin/zsh|#!/usr/bin/env zsh|' "$PEANUTS_STAGE_SH"
+            chmod +x "$PEANUTS_STAGE_SH"
+            "$PEANUTS_STAGE_SH" "$WORK_DIR" || "$PEANUTS_STAGE_SH" "$WORK_DIR" zbic
+          fi
 
           TARGET_SO="$STAGE_DIR/python/lib/python3.14/lib-dynload/_nxyaz0.cpython-314-aarch64-linux-android.so"
           if [ ! -f "$TARGET_SO" ]; then
-            echo "ยังไม่มีไฟล์เป้าหมาย: $TARGET_SO"
-            find "$STAGE_DIR" -maxdepth 6 2>/dev/null || true
-            exit 1
+            NXYAZ0_SRC=$(find "$REPO_ROOT" -maxdepth 6 -name "nxyaz0.c" | head -n 1)
+            NDK_DIR="${ANDROID_NDK_HOME:-$(find /usr/local/lib/android/sdk/ndk -mindepth 1 -maxdepth 1 2>/dev/null | sort -V | tail -n 1)}"
+            CLANG_BIN=$(find "$NDK_DIR/toolchains/llvm/prebuilt" -path "*/bin/aarch64-linux-android33-clang" | head -n 1)
+            PY_INC="$WORK_DIR/py/prefix/include/python3.14"
+            PY_LIB="$WORK_DIR/py/prefix/lib"
+            mkdir -p "$(dirname "$TARGET_SO")"
+            "$CLANG_BIN" -shared -fPIC -O2 \
+              -I"$PY_INC" \
+              "$NXYAZ0_SRC" \
+              -L"$PY_LIB" -lpython3.14 \
+              -Wl,-z,max-page-size=16384 \
+              -o "$TARGET_SO"
           fi
+
+          ls -la "$TARGET_SO"
 
           GRADLEW=$(find "$REPO_ROOT" -maxdepth 4 -name gradlew | head -n 1)
           ANDROID_DIR=$(dirname "$GRADLEW")
