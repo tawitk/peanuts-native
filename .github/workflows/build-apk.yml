@@ -94,7 +94,7 @@ jobs:
           cd "$ANDROID_DIR"
           chmod +x gradlew
 
-          ./gradlew assembleDebug -PnxPackStage="$STAGE_DIR"
+          ./gradlew assembleDebug --refresh-dependencies -PnxPackStage="$STAGE_DIR"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
