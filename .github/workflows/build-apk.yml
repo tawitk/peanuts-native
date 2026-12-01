@@ -48,6 +48,8 @@ jobs:
           REPO_ROOT="$(pwd)"
 
           if [ -f "android/ondevice/build.sh" ]; then
+            sudo apt-get update && sudo apt-get install -y zsh
+            sed -i '1s|^#!/bin/zsh|#!/usr/bin/env zsh|' android/ondevice/build.sh
             chmod +x android/ondevice/build.sh
             ./android/ondevice/build.sh /tmp/packer
           fi
