@@ -1,4 +1,3 @@
-
 name: Build Peanuts Native APK
 
 on:
@@ -15,6 +14,7 @@ jobs:
     env:
       ANDROID_NDK_VERSION: 28.2.13676358
       WORK_DIR: /tmp/peanuts-build
+      SIGNING_KEY_PATH: ${{ runner.temp }}/peanuts-release.jks
 
     steps:
       - name: Checkout source
@@ -70,6 +70,29 @@ jobs:
 
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/$ANDROID_NDK_VERSION" \
             >> "$GITHUB_ENV"
+
+      - name: Prepare and validate signing key
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo "Missing ANDROID_KEYSTORE_BASE64 secret"; exit 1; }
+          test -n "$ANDROID_KEY_ALIAS" || { echo "Missing ANDROID_KEY_ALIAS secret"; exit 1; }
+          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "Missing ANDROID_KEYSTORE_PASSWORD secret"; exit 1; }
+
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$SIGNING_KEY_PATH"
+          chmod 600 "$SIGNING_KEY_PATH"
+          test -s "$SIGNING_KEY_PATH"
+
+          keytool -list -keystore "$SIGNING_KEY_PATH" \
+            -alias "$ANDROID_KEY_ALIAS" \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null
+
+          echo "Signing keystore is present and the alias/password are valid."
 
       - name: Verify build environment
         shell: bash
@@ -151,8 +174,37 @@ jobs:
 
           echo "Stage verification successful."
 
+      - name: Calculate increasing app version
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Run 18 is the first stable-signed build after the existing run 17.
+          # Each workflow run gets a strictly higher X.Y.Z.W version code.
+          if (( GITHUB_RUN_NUMBER < 18 )); then
+            echo "Unexpected workflow run number: $GITHUB_RUN_NUMBER"
+            exit 1
+          fi
+
+          sequence=$((GITHUB_RUN_NUMBER - 18))
+          patch=$((sequence % 100))
+          release=$((12 + sequence / 100))
+
+          if (( release > 999 )); then
+            echo "Version sequence exceeded the supported 0.1.Z.W range."
+            exit 1
+          fi
+
+          version="0.1.${release}.${patch}"
+          echo "NX_VERSION=$version" >> "$GITHUB_ENV"
+          echo "Building version $version"
+
       - name: Build Peanuts Native APK
         shell: bash
+        env:
+          NX_SIGN_STORE: ${{ runner.temp }}/peanuts-release.jks
+          NX_SIGN_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          NX_SIGN_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
 
@@ -163,14 +215,21 @@ jobs:
             -PnxApp=peanuts \
             -PnxLabel="Peanuts Native" \
             -PnxPackStage="$WORK_DIR/stage" \
+            -PnxStableSigning=true \
+            -PnxVersion="$NX_VERSION" \
             apk
 
-      - name: Verify APK
+      - name: Verify APK and signing certificate
         shell: bash
+        env:
+          NX_SIGN_STORE: ${{ runner.temp }}/peanuts-release.jks
+          NX_SIGN_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          NX_SIGN_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
 
           APK="android/app/out/nxnative-android-peanuts.apk"
+          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner"
 
           if [ ! -s "$APK" ]; then
             echo "ERROR: APK not found: $APK"
@@ -179,13 +238,32 @@ jobs:
             exit 1
           fi
 
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+
+          expected_cert="$(keytool -list -v \
+            -keystore "$NX_SIGN_STORE" \
+            -alias "$NX_SIGN_ALIAS" \
+            -storepass "$NX_SIGN_PASS" 2>/dev/null \
+            | sed -n 's/^[[:space:]]*SHA256: //p' \
+            | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+
+          actual_cert="$("$APKSIGNER" verify --print-certs "$APK" \
+            | sed -n 's/.*Signer #1 certificate SHA-256 digest: //p' \
+            | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+
+          if [ -z "$expected_cert" ] || [ "$expected_cert" != "$actual_cert" ]; then
+            echo "ERROR: APK signing certificate does not match the configured keystore."
+            exit 1
+          fi
+
+          echo "APK signature matches the persistent signing keystore."
           echo "=== APK generated successfully ==="
           ls -lh "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: peanuts-native-apk
+          name: peanuts-native-apk-${{ env.NX_VERSION }}
           path: android/app/out/nxnative-android-peanuts.apk
           if-no-files-found: error
           retention-days: 7
