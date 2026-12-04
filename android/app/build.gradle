@@ -29,7 +29,10 @@ if (nxLive && (nxPlay || nxApp)) throw new GradleException('nxLive builds the re
 // PEANUTS: -PnxRelease=true (with -PnxApp=peanuts) builds the Peanuts Native release: not debuggable, signed with the release key named by the environment
 // (NX_SIGN_STORE, NX_SIGN_ALIAS, NX_SIGN_PASS, as nxLive), so an update installs over it and adb cannot run-as into the user's keys; give -PnxVersion=X.Y.Z for the update check
 def nxRelease = providers.gradleProperty('nxRelease').getOrElse('false') == 'true'
-if (nxRelease && nxApp != 'peanuts') throw new GradleException('nxRelease builds the Peanuts Native release: give -PnxApp=peanuts')
+// PEANUTS: stable signing for repeatable bring-up APKs. Unlike nxRelease, this keeps the test build's
+// debuggable behaviour and does not require private release prewarm seeds.
+def nxStableSigning = providers.gradleProperty('nxStableSigning').getOrElse('false') == 'true'
+if (nxStableSigning && nxApp != 'peanuts') throw new GradleException('nxStableSigning is only for -PnxApp=peanuts')
 def nxVersion = providers.gradleProperty('nxVersion').getOrElse('0.1-bringup')
 // PEANUTS: without -PnxVersionCode a version X.Y.Z or X.Y.Z.W (a "-<suffix>" after it ignored) gives X*10^7 + Y*10^5 + Z*10^2 + W, which rises with every release and
 // hotfix (peanuts/docs/RELEASING.md); any other version (the default 0.1-bringup) keeps 1, so a test app built without a version never goes down
@@ -44,8 +47,8 @@ if (nxVersionCode == null) {
     }
 }
 def signStore = System.getenv('NX_SIGN_STORE'), signAlias = System.getenv('NX_SIGN_ALIAS'), signPass = System.getenv('NX_SIGN_PASS')
-if ((nxLive || nxRelease) && !(signStore && signAlias && signPass && new File(signStore).isFile()))   // PEANUTS: nxRelease too
-    throw new GradleException('nxLive and nxRelease need the release key: NX_SIGN_STORE (an existing keystore), NX_SIGN_ALIAS and NX_SIGN_PASS')   // PEANUTS: nxRelease too
+if ((nxLive || nxRelease || nxStableSigning) && !(signStore && signAlias && signPass && new File(signStore).isFile()))
+    throw new GradleException('nxLive, nxRelease and nxStableSigning need the signing key: NX_SIGN_STORE (an existing keystore), NX_SIGN_ALIAS and NX_SIGN_PASS')
 // PEANUTS begin: Android 12 support (upstream v0.3.41's -PnxMinSdk switch, groundwork there): the APK's minSdk is 31 (Android 12/12L) by default here, where
 // upstream keeps 33. -PnxMinSdk=32 or 33 raises it again; only 31..33 are accepted. The launcher runs on 31/32 (every API 33 call has a SDK_INT guard, lint's
 // NewApi check finds none unguarded: dm/tools/tests/test_android_api31.py); games still need Android 13 or a Vulkan 1.3 driver (Readiness's android.sdk row)
@@ -467,14 +470,14 @@ android {
         debug { manifest.srcFile 'src/ondevice/AndroidManifest.xml' }
     }
     signingConfigs {
-        if (nxLive || nxRelease) live { storeFile file(signStore); storePassword signPass; keyAlias signAlias; keyPassword signPass }   // PEANUTS: nxRelease too
+        if (nxLive || nxRelease || nxStableSigning) live { storeFile file(signStore); storePassword signPass; keyAlias signAlias; keyPassword signPass }
     }
     buildTypes {
         debug { jniDebuggable true }
         release {
             minifyEnabled false
             debuggable !(nxLive || nxRelease)       // bring-up builds: run-as and the app's files stay reachable over adb; the release is not debuggable (PEANUTS: nxRelease too)
-            signingConfig nxLive || nxRelease ? signingConfigs.live : signingConfigs.debug
+            signingConfig nxLive || nxRelease || nxStableSigning ? signingConfigs.live : signingConfigs.debug
         }
     }
     externalNativeBuild {
