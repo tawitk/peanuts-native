@@ -14,7 +14,6 @@ jobs:
     env:
       ANDROID_NDK_VERSION: 28.2.13676358
       WORK_DIR: /tmp/peanuts-build
-      SIGNING_KEY_PATH: ${{ runner.temp }}/peanuts-release.jks
 
     steps:
       - name: Checkout source
@@ -84,11 +83,11 @@ jobs:
           test -n "$ANDROID_KEY_ALIAS" || { echo "Missing ANDROID_KEY_ALIAS secret"; exit 1; }
           test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "Missing ANDROID_KEYSTORE_PASSWORD secret"; exit 1; }
 
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$SIGNING_KEY_PATH"
-          chmod 600 "$SIGNING_KEY_PATH"
-          test -s "$SIGNING_KEY_PATH"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/peanuts-release.jks"
+          chmod 600 "$RUNNER_TEMP/peanuts-release.jks"
+          test -s "$RUNNER_TEMP/peanuts-release.jks"
 
-          keytool -list -keystore "$SIGNING_KEY_PATH" \
+          keytool -list -keystore "$RUNNER_TEMP/peanuts-release.jks" \
             -alias "$ANDROID_KEY_ALIAS" \
             -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null
 
