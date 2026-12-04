@@ -74,24 +74,40 @@ jobs:
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
 
-          test -n "$ANDROID_KEYSTORE_BASE64" || { echo "Missing ANDROID_KEYSTORE_BASE64 secret"; exit 1; }
-          test -n "$ANDROID_KEY_ALIAS" || { echo "Missing ANDROID_KEY_ALIAS secret"; exit 1; }
-          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "Missing ANDROID_KEYSTORE_PASSWORD secret"; exit 1; }
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo "::error::Missing ANDROID_KEYSTORE_BASE64 repository secret"; exit 1; }
+          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "::error::Missing ANDROID_KEYSTORE_PASSWORD repository secret"; exit 1; }
 
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/peanuts-release.jks"
-          chmod 600 "$RUNNER_TEMP/peanuts-release.jks"
-          test -s "$RUNNER_TEMP/peanuts-release.jks"
+          KEYSTORE="$RUNNER_TEMP/peanuts-release.jks"
+          if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not valid Base64. Re-create it using: base64 -w 0 ~/android-signing/keystore.jks"
+            exit 1
+          fi
+          chmod 600 "$KEYSTORE"
+          if [ ! -s "$KEYSTORE" ]; then
+            echo "::error::Decoded keystore is empty. Update ANDROID_KEYSTORE_BASE64."
+            exit 1
+          fi
 
-          keytool -list -keystore "$RUNNER_TEMP/peanuts-release.jks" \
-            -alias "$ANDROID_KEY_ALIAS" \
-            -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null
+          if ! KEY_INFO="$(keytool -list -v -keystore "$KEYSTORE" -storepass "$ANDROID_KEYSTORE_PASSWORD" 2>&1)"; then
+            echo "::error::Keystore could not be opened. Check that ANDROID_KEYSTORE_BASE64 is from the intended .jks file and ANDROID_KEYSTORE_PASSWORD matches it."
+            echo "$KEY_INFO" | tail -n 8
+            exit 1
+          fi
 
-          echo "Signing keystore is present and the alias/password are valid."
+          mapfile -t KEY_ALIASES < <(printf '%s\n' "$KEY_INFO" | awk -F': ' '/^Alias name: / { alias=$2 } /^Entry type: PrivateKeyEntry/ { if (alias != "") print alias; alias="" }')
+          if [ "${#KEY_ALIASES[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one PrivateKeyEntry in the keystore, found ${#KEY_ALIASES[@]}."
+            exit 1
+          fi
+
+          DETECTED_ALIAS="${KEY_ALIASES[0]}"
+          echo "NX_SIGN_STORE=$KEYSTORE" >> "$GITHUB_ENV"
+          echo "NX_SIGN_ALIAS=$DETECTED_ALIAS" >> "$GITHUB_ENV"
+          echo "Signing keystore validated; detected one private-key alias."
 
       - name: Verify build environment
         shell: bash
@@ -201,8 +217,6 @@ jobs:
       - name: Build Peanuts Native APK
         shell: bash
         env:
-          NX_SIGN_STORE: ${{ runner.temp }}/peanuts-release.jks
-          NX_SIGN_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           NX_SIGN_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
@@ -221,8 +235,6 @@ jobs:
       - name: Verify APK and signing certificate
         shell: bash
         env:
-          NX_SIGN_STORE: ${{ runner.temp }}/peanuts-release.jks
-          NX_SIGN_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           NX_SIGN_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
