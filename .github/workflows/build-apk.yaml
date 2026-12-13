@@ -114,6 +114,30 @@ jobs:
 
           cat android/app/local.properties
 
+      - name: Configure stable Dev signing key
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo "::error::Missing ANDROID_KEYSTORE_BASE64 secret"; exit 1; }
+          test -n "$ANDROID_KEY_ALIAS" || { echo "::error::Missing ANDROID_KEY_ALIAS secret"; exit 1; }
+          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "::error::Missing ANDROID_KEYSTORE_PASSWORD secret"; exit 1; }
+
+          KEYSTORE_PATH="$RUNNER_TEMP/peanuts-dev-signing.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+
+          # Validate keystore format, password, and alias before Gradle starts.
+          keytool -list -keystore "$KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS"
+
+          echo "NX_SIGN_STORE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "NX_SIGN_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "NX_SIGN_PASS=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+
       - name: Build on-device stage
         shell: bash
         run: |
