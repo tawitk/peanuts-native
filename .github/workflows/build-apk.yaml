@@ -246,7 +246,7 @@ jobs:
             -PnxApp=peanuts \
             -PnxLabel="Peanuts Native" \
             -PnxPackStage="$WORK_DIR/stage" \
-            -PnxStableSigning=true \
+            -PnxRelease=true \
             -PnxVersion="$NX_VERSION" \
             apk
 
