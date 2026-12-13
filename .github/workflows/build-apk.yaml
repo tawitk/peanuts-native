@@ -177,14 +177,53 @@ jobs:
 
           cd android/app
 
-          ./gradlew \
-            --no-daemon \
-            -PnxApp=peanuts \
-            -PnxLabel="Peanuts Native" \
-            -PnxPackStage="$WORK_DIR/stage" \
-            -PnxStableSigning=true \
-            -PnxVersion="$NX_VERSION" \
-            apk
+          # Maven Central may temporarily return HTTP 429 when Gradle
+          # resolves many Android build dependencies. Limit Gradle workers
+          # and retry only for rate-limit failures; other build errors fail
+          # immediately so real source/build problems are not hidden.
+          max_attempts=4
+          attempt=1
+          delay=30
+
+          while (( attempt <= max_attempts )); do
+            log_file="$RUNNER_TEMP/gradle-build-attempt-${attempt}.log"
+
+            echo "=== Gradle build attempt ${attempt}/${max_attempts} ==="
+
+            set +e
+            ./gradlew \
+              --no-daemon \
+              --max-workers=2 \
+              -PnxApp=peanuts \
+              -PnxLabel="Peanuts Native" \
+              -PnxPackStage="$WORK_DIR/stage" \
+              -PnxStableSigning=true \
+              -PnxVersion="$NX_VERSION" \
+              apk 2>&1 | tee "$log_file"
+
+            gradle_status=${PIPESTATUS[0]}
+            set -e
+
+            if (( gradle_status == 0 )); then
+              echo "Gradle build completed successfully."
+              exit 0
+            fi
+
+            if ! grep -Eiq 'HTTP 429|status code 429|Too Many Requests' "$log_file"; then
+              echo "::error::Gradle failed for a reason other than HTTP 429. Not retrying."
+              exit "$gradle_status"
+            fi
+
+            if (( attempt == max_attempts )); then
+              echo "::error::Maven Central continued returning HTTP 429 after ${max_attempts} attempts."
+              exit "$gradle_status"
+            fi
+
+            echo "::warning::Maven Central rate limit (HTTP 429). Retrying in ${delay} seconds..."
+            sleep "$delay"
+            delay=$((delay * 2))
+            attempt=$((attempt + 1))
+          done
 
       - name: Verify APK output
         shell: bash
