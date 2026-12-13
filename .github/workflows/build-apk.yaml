@@ -1,0 +1,280 @@
+name: Build Peanuts Native APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    env:
+      ANDROID_NDK_VERSION: 28.2.13676358
+      WORK_DIR: /tmp/peanuts-build
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          repository: tawitk/peanuts-native
+          ref: main
+          fetch-depth: 1
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            zsh \
+            ninja-build \
+            cmake \
+            curl \
+            zip \
+            unzip \
+            build-essential
+
+          python -m pip install fonttools
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
+
+      - name: Install Android NDK and CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sdkmanager \
+            "ndk;${ANDROID_NDK_VERSION}" \
+            "cmake;3.22.1"
+
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/$ANDROID_NDK_VERSION" \
+            >> "$GITHUB_ENV"
+
+      - name: Prepare and validate signing key
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo "::error::Missing ANDROID_KEYSTORE_BASE64 repository secret"; exit 1; }
+          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "::error::Missing ANDROID_KEYSTORE_PASSWORD repository secret"; exit 1; }
+
+          KEYSTORE="$RUNNER_TEMP/peanuts-release.jks"
+          if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not valid Base64. Re-create it using: base64 -w 0 ~/android-signing/keystore.jks"
+            exit 1
+          fi
+          chmod 600 "$KEYSTORE"
+          if [ ! -s "$KEYSTORE" ]; then
+            echo "::error::Decoded keystore is empty. Update ANDROID_KEYSTORE_BASE64."
+            exit 1
+          fi
+
+          if ! KEY_INFO="$(keytool -list -v -keystore "$KEYSTORE" -storepass "$ANDROID_KEYSTORE_PASSWORD" 2>&1)"; then
+            echo "::error::Keystore could not be opened. Check that ANDROID_KEYSTORE_BASE64 is from the intended .jks file and ANDROID_KEYSTORE_PASSWORD matches it."
+            echo "$KEY_INFO" | tail -n 8
+            exit 1
+          fi
+
+          mapfile -t KEY_ALIASES < <(printf '%s\n' "$KEY_INFO" | awk -F': ' '/^Alias name: / { alias=$2 } /^Entry type: PrivateKeyEntry/ { if (alias != "") print alias; alias="" }')
+          if [ "${#KEY_ALIASES[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one PrivateKeyEntry in the keystore, found ${#KEY_ALIASES[@]}."
+            exit 1
+          fi
+
+          DETECTED_ALIAS="${KEY_ALIASES[0]}"
+          echo "NX_SIGN_STORE=$KEYSTORE" >> "$GITHUB_ENV"
+          echo "NX_SIGN_ALIAS=$DETECTED_ALIAS" >> "$GITHUB_ENV"
+          echo "Signing keystore validated; detected one private-key alias."
+
+      - name: Verify build environment
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "=== Repository ==="
+          pwd
+          ls -la
+
+          echo "=== Gradle Wrapper ==="
+          test -f android/app/gradlew
+          test -f android/app/gradle/wrapper/gradle-wrapper.jar
+          test -f android/app/gradle/wrapper/gradle-wrapper.properties
+
+          echo "=== Stage Builder ==="
+          test -f peanuts/scripts/ondevice-stage.sh
+          test -f android/ondevice/build.sh
+
+          echo "=== Android SDK ==="
+          test -d "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt"
+
+          echo "=== Tool Versions ==="
+          java -version
+          python --version
+          dotnet --version
+          zsh --version
+
+          echo "=== Gradle Version ==="
+          chmod +x android/app/gradlew
+          cd android/app
+          ./gradlew --version
+
+      - name: Configure Android SDK path
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p android/app
+
+          echo "sdk.dir=$ANDROID_SDK_ROOT" \
+            > android/app/local.properties
+
+          cat android/app/local.properties
+
+      - name: Build on-device stage
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$WORK_DIR"
+
+          zsh peanuts/scripts/ondevice-stage.sh "$WORK_DIR"
+
+          echo "=== Stage output ==="
+          find "$WORK_DIR/stage" -maxdepth 4 -type f | sort
+
+          echo "=== Verify stage ==="
+
+          REQUIRED_FILES=(
+            "lib/libpython3.14.so"
+            "lib/libnxpack.so"
+            "lib/libzbicdec.so"
+            "lib/libcra.so"
+            "lib/libdmsh_xlate.so"
+            "lib/libSPIRV-Tools-shared.so"
+            "python/lib/python3.14/os.py"
+            "python/lib/python3.14/site-packages/lz4/frame/_frame.cpython-314-aarch64-linux-android.so"
+            "python/lib/python3.14/lib-dynload/_nxyaz0.cpython-314-aarch64-linux-android.so"
+            "python/bin/nxpack_worker"
+          )
+
+          for file in "${REQUIRED_FILES[@]}"; do
+            if [ ! -f "$WORK_DIR/stage/$file" ]; then
+              echo "ERROR: Missing stage file: $file"
+              exit 1
+            fi
+          done
+
+          echo "Stage verification successful."
+
+      - name: Calculate increasing app version
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Run 18 is the first stable-signed build after the existing run 17.
+          # Each workflow run gets a strictly higher X.Y.Z.W version code.
+          if (( GITHUB_RUN_NUMBER < 18 )); then
+            echo "Unexpected workflow run number: $GITHUB_RUN_NUMBER"
+            exit 1
+          fi
+
+          sequence=$((GITHUB_RUN_NUMBER - 18))
+          patch=$((sequence % 100))
+          release=$((12 + sequence / 100))
+
+          if (( release > 999 )); then
+            echo "Version sequence exceeded the supported 0.1.Z.W range."
+            exit 1
+          fi
+
+          version="0.1.${release}.${patch}"
+          echo "NX_VERSION=$version" >> "$GITHUB_ENV"
+          echo "Building version $version"
+
+      - name: Build Peanuts Native APK
+        shell: bash
+        env:
+          NX_SIGN_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          cd android/app
+
+          ./gradlew \
+            --no-daemon \
+            -PnxApp=peanuts \
+            -PnxLabel="Peanuts Native" \
+            -PnxPackStage="$WORK_DIR/stage" \
+            -PnxStableSigning=true \
+            -PnxVersion="$NX_VERSION" \
+            apk
+
+      - name: Verify APK and signing certificate
+        shell: bash
+        env:
+          NX_SIGN_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          APK="android/app/out/nxnative-android-peanuts.apk"
+          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner"
+
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK not found: $APK"
+            echo "Searching for APK files..."
+            find android/app -type f -name "*.apk" -print
+            exit 1
+          fi
+
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+
+          expected_cert="$(keytool -list -v \
+            -keystore "$NX_SIGN_STORE" \
+            -alias "$NX_SIGN_ALIAS" \
+            -storepass "$NX_SIGN_PASS" 2>/dev/null \
+            | sed -n 's/^[[:space:]]*SHA256: //p' \
+            | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+
+          actual_cert="$("$APKSIGNER" verify --print-certs "$APK" \
+            | sed -n 's/.*Signer #1 certificate SHA-256 digest: //p' \
+            | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+
+          if [ -z "$expected_cert" ] || [ "$expected_cert" != "$actual_cert" ]; then
+            echo "ERROR: APK signing certificate does not match the configured keystore."
+            exit 1
+          fi
+
+          echo "APK signature matches the persistent signing keystore."
+          echo "=== APK generated successfully ==="
+          ls -lh "$APK"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: peanuts-native-apk-${{ env.NX_VERSION }}
+          path: android/app/out/nxnative-android-peanuts.apk
+          if-no-files-found: error
+          retention-days: 7
