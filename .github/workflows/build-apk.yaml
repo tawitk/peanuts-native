@@ -82,32 +82,47 @@ jobs:
           test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "::error::Missing ANDROID_KEYSTORE_PASSWORD repository secret"; exit 1; }
 
           KEYSTORE="$RUNNER_TEMP/peanuts-release.jks"
+
           if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"; then
-            echo "::error::ANDROID_KEYSTORE_BASE64 is not valid Base64. Re-create it using: base64 -w 0 ~/android-signing/keystore.jks"
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not valid Base64."
             exit 1
           fi
+
           chmod 600 "$KEYSTORE"
+
           if [ ! -s "$KEYSTORE" ]; then
-            echo "::error::Decoded keystore is empty. Update ANDROID_KEYSTORE_BASE64."
+            echo "::error::Decoded keystore is empty."
             exit 1
           fi
 
           if ! KEY_INFO="$(keytool -list -v -keystore "$KEYSTORE" -storepass "$ANDROID_KEYSTORE_PASSWORD" 2>&1)"; then
-            echo "::error::Keystore could not be opened. Check that ANDROID_KEYSTORE_BASE64 is from the intended .jks file and ANDROID_KEYSTORE_PASSWORD matches it."
+            echo "::error::Keystore could not be opened. Check Base64 and password."
             echo "$KEY_INFO" | tail -n 8
             exit 1
           fi
 
-          mapfile -t KEY_ALIASES < <(printf '%s\n' "$KEY_INFO" | awk -F': ' '/^Alias name: / { alias=$2 } /^Entry type: PrivateKeyEntry/ { if (alias != "") print alias; alias="" }')
+          mapfile -t KEY_ALIASES < <(
+            printf '%s\n' "$KEY_INFO" |
+            awk -F': ' '
+              /^Alias name: / { alias=$2 }
+              /^Entry type: PrivateKeyEntry/ {
+                if (alias != "") print alias
+                alias=""
+              }
+            '
+          )
+
           if [ "${#KEY_ALIASES[@]}" -ne 1 ]; then
-            echo "::error::Expected exactly one PrivateKeyEntry in the keystore, found ${#KEY_ALIASES[@]}."
+            echo "::error::Expected exactly one PrivateKeyEntry, found ${#KEY_ALIASES[@]}."
             exit 1
           fi
 
           DETECTED_ALIAS="${KEY_ALIASES[0]}"
+
           echo "NX_SIGN_STORE=$KEYSTORE" >> "$GITHUB_ENV"
           echo "NX_SIGN_ALIAS=$DETECTED_ALIAS" >> "$GITHUB_ENV"
-          echo "Signing keystore validated; detected one private-key alias."
+
+          echo "Signing keystore validated."
 
       - name: Verify build environment
         shell: bash
@@ -194,16 +209,14 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Run 18 is the first stable-signed build after the existing run 17.
-          # Each workflow run gets a strictly higher X.Y.Z.W version code.
-          if (( GITHUB_RUN_NUMBER < 18 )); then
-            echo "Unexpected workflow run number: $GITHUB_RUN_NUMBER"
-            exit 1
-          fi
+          # Start above the previous 0.1.12.x release sequence.
+          # Run 1 = 0.1.13.0
+          # Each subsequent run increases the version code.
 
-          sequence=$((GITHUB_RUN_NUMBER - 18))
+          sequence=$((GITHUB_RUN_NUMBER - 1))
+
           patch=$((sequence % 100))
-          release=$((12 + sequence / 100))
+          release=$((13 + sequence / 100))
 
           if (( release > 999 )); then
             echo "Version sequence exceeded the supported 0.1.Z.W range."
@@ -211,8 +224,13 @@ jobs:
           fi
 
           version="0.1.${release}.${patch}"
+
           echo "NX_VERSION=$version" >> "$GITHUB_ENV"
-          echo "Building version $version"
+
+          echo "================================"
+          echo "Workflow run: $GITHUB_RUN_NUMBER"
+          echo "APK version: $version"
+          echo "================================"
 
       - name: Build Peanuts Native APK
         shell: bash
