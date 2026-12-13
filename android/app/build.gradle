@@ -532,6 +532,16 @@ android {
         debug { manifest.srcFile 'src/ondevice/AndroidManifest.xml' }
     }
     signingConfigs {
+        // Dev APKs use the same persistent keystore on every GitHub run when
+        // NX_SIGN_STORE / NX_SIGN_ALIAS / NX_SIGN_PASS are supplied.
+        debug {
+            if (!nxRelease && signStore && signAlias && signPass && new File(signStore).isFile()) {
+                storeFile file(signStore)
+                storePassword signPass
+                keyAlias signAlias
+                keyPassword signPass
+            }
+        }
         if (nxRelease) live { storeFile file(signStore); storePassword signPass; keyAlias signAlias; keyPassword signPass }
     }
     buildTypes {
